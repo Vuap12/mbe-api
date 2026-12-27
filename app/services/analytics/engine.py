@@ -10,6 +10,7 @@ fact is asked for moments rather than a period, and each moment's values fill th
 ends on it; the totals are the values at the period's end.
 """
 
+import unicodedata
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -931,11 +932,13 @@ def moment_shares(
 async def resolve_labels(
     db: AsyncSession, dimensions: Sequence[DimensionKey], keys: Iterable[Key]
 ) -> dict[tuple[DimensionKey, Any], str]:
-    """Display text for every entity value in `keys`: one query per entity dimension."""
+    """Display text for every entity, brand or model value in `keys`: one query per dimension."""
     keys = list(keys)
     found: dict[tuple[DimensionKey, Any], str] = {}
     for index, dimension in enumerate(dimensions):
-        kind = str if dimension is DimensionKey.ISSUER else int  # an issuer's key is its RFC
+        # An issuer's key is its RFC; a brand's or model's, its lowercase text.
+        textual = (DimensionKey.ISSUER, DimensionKey.BRAND, DimensionKey.MODEL)
+        kind = str if dimension in textual else int
         ids = sorted({key[index] for key in keys if isinstance(key[index], kind)})
         if not ids:
             continue
@@ -966,6 +969,15 @@ async def resolve_labels(
                 rows = select(Supplier.supplier_id, Supplier.name).where(
                     Supplier.supplier_id.in_(ids)
                 )
+            case DimensionKey.BRAND | DimensionKey.MODEL:
+                # The spelling most products use; a tie, the first in byte order (#410).
+                folded = {_folded(key): key for key in ids}
+                spelt = (await db.execute(facts.spellings(dimension, ids))).all()
+                for spelling, _ in sorted(spelt, key=lambda row: (-row[1], bytes(row[0]))):
+                    text = bytes(spelling).decode()
+                    if (key := folded.get(_folded(text))) is not None:
+                        found.setdefault((dimension, key), text)
+                continue
             case DimensionKey.ISSUER:  # unnamed, it reads as its RFC
                 rows = select(TaxpayerIssuer.taxpayer_issuer_id, TaxpayerIssuer.name).where(
                     TaxpayerIssuer.taxpayer_issuer_id.in_(ids), TaxpayerIssuer.name.is_not(None)
@@ -975,6 +987,14 @@ async def resolve_labels(
         for value, text in (await db.execute(rows)).all():
             found[(dimension, value)] = text
     return found
+
+
+def _folded(text: str) -> str:
+    """`text` without case or accents, to tell which key a spelling belongs to as the database's
+    case- and accent-insensitive comparison grouped it ("Económica" is "economica")."""
+    return ''.join(
+        c for c in unicodedata.normalize('NFKD', text.casefold()) if not unicodedata.combining(c)
+    )
 
 
 def key_label(

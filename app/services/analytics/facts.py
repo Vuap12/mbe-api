@@ -16,9 +16,11 @@ from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import (
+    LargeBinary,
     Select,
     and_,
     case,
+    cast,
     false,
     func,
     literal,
@@ -768,15 +770,12 @@ def dimension_expression(
             return rows[dimension.value]
 
 
-def _display(fact: Fact, dimension: DimensionKey) -> ColumnElement:
-    """The text shown for brand and model: the group's own spelling. Other labels are looked up."""
-    if DIMENSIONS[dimension].facts[fact] is not Availability.COLUMN:
-        return null()
-    if dimension is DimensionKey.BRAND:
-        return func.max(func.trim(Product.brand))
-    if dimension is DimensionKey.MODEL:
-        return func.max(func.trim(Product.model))
-    return null()
+def spellings(dimension: DimensionKey, keys: Sequence[str]) -> Select:
+    """`(spelling, products)`: each way the whole product catalog spells the brand or model keys,
+    trimmed and as its exact bytes, and how many products spell it so (#410)."""
+    column = Product.brand if dimension is DimensionKey.BRAND else Product.model
+    spelling = cast(func.trim(column), LargeBinary)
+    return select(spelling, func.count()).where(_text_key(column).in_(keys)).group_by(spelling)
 
 
 def _matches(expression: ColumnElement, values: Sequence[Any]) -> ColumnElement:
@@ -832,7 +831,7 @@ def query(fact: Fact, slice_: Slice) -> Select:
         columns.append(
             dimension_expression(fact, dimension, joins, slice_.grain).label(f'k{index}')
         )
-        columns.append(_display(fact, dimension).label(f'l{index}'))
+        columns.append(null().label(f'l{index}'))  # brand and model: `engine.resolve_labels`
         if DIMENSIONS[dimension].facts[fact] is Availability.COLUMN:
             grouped.append(literal_column(f'k{index}'))
 
