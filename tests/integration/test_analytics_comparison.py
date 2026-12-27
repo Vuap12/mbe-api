@@ -1,4 +1,5 @@
-"""#401 and #402: the comparison period, and series by date with every bucket (SQLite).
+"""#401, #402, #411 and #412: the comparison period, series by date with every bucket, the groups
+only the comparison has, and the order of later dimensions (SQLite).
 
 Each sale is one line of 116 with VAT, 100 of net sales, so a total counts the sales it read.
 """
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.analytics import cache, dashboard
 from tests.integration.analytics_seed import L, payment, sale, seed_catalog
+from tests.integration.seed import seed_facility
 
 pytestmark = pytest.mark.usefixtures('seeded')
 
@@ -230,7 +232,8 @@ async def test_the_query_fills_dates_only_when_asked(
         client, '2026-01-01', '2026-12-31', dimensions=['date'], grain='month', fill_dates=True
     )
 
-    assert [r['keys'][0]['value'] for r in plain['rows']] == ['2026-11-30']
+    # Without fill_dates, only the weeks with a value in either period (#411).
+    assert [r['keys'][0]['value'] for r in plain['rows']] == ['2026-11-23', '2026-11-30']
     assert plain['definition']['fill_dates'] is False
     assert filled['definition']['fill_dates'] is True
     weeks = filled['rows']
@@ -256,3 +259,86 @@ async def test_a_saved_view_keeps_fill_dates(client: AsyncClient, db: AsyncSessi
 
     assert response.status_code == 201, response.text
     assert response.json()['definition'] == definition
+
+
+# ── #411: groups only the comparison has ──────────────────────────────────────
+
+
+async def _closed_branches(db: AsyncSession) -> None:
+    """Facility 1 sells in October and November; 2 and 3 only in October, of products 2 and 3."""
+    await seed_catalog(db)
+    await seed_facility(db)
+    await seed_facility(db, 3, 'F3')
+    await sale(db, datetime(2026, 10, 5, 10), [L('1', '116', cost='60')])
+    await sale(db, datetime(2026, 11, 5, 10), [L('3', '116', cost='60')])
+    await sale(db, datetime(2026, 10, 6, 10), [L('2', '116', cost='60', product=2)], facility=2)
+    await sale(db, datetime(2026, 10, 7, 10), [L('4', '116', cost='60', product=3)], facility=3)
+
+
+def _compared_sum(answer: dict) -> float:
+    """The comparison of the rows and others, added up."""
+    rows = [*answer['rows'], *([answer['others']] if answer['others'] else [])]
+    return sum(float(r['comparison']['net_sales']) for r in rows)
+
+
+async def test_groups_with_only_a_comparison_value_are_rows_of_zero(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    await _closed_branches(db)
+
+    answer = await _query(
+        client, '2026-11-01', '2026-11-30', measures=['net_sales', 'margin_pct'],
+        dimensions=['facility'],
+    )  # fmt: skip
+
+    rows = {r['keys'][0]['value']: r for r in answer['rows']}
+    assert [r['keys'][0]['value'] for r in answer['rows']] == ['1', '2', '3']
+    closed = rows['2']
+    assert closed['keys'][0]['label'] == 'Sucursal'
+    assert closed['values'] == {'net_sales': '0.00', 'margin_pct': None}
+    assert closed['comparison'] == {'net_sales': '200.00', 'margin_pct': '0.4000'}
+    assert closed['change']['net_sales'] == '-200.00'
+    assert rows['3']['comparison']['net_sales'] == '400.00'
+    assert _compared_sum(answer) == float(answer['totals']['comparison']['net_sales']) == 700
+
+
+async def test_comparison_only_groups_with_two_dimensions_and_top(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    await _closed_branches(db)
+
+    pairs = await _query(
+        client, '2026-11-01', '2026-11-30', dimensions=['facility', 'product'], sort='-net_sales'
+    )
+    top = await _query(client, '2026-11-01', '2026-11-30', dimensions=['facility'], top=2)
+
+    # Sorted by net sales, the closed branches' zeros come after, by key.
+    assert [[k['value'] for k in r['keys']] for r in pairs['rows']] == [
+        ['1', '1'], ['2', '2'], ['3', '3'],
+    ]  # fmt: skip
+    assert pairs['rows'][2]['keys'][1]['label'] == 'P3 Producto P3'
+    assert _compared_sum(pairs) == float(pairs['totals']['comparison']['net_sales']) == 700
+    # Facility 2 makes the cut with its zero; facility 3 falls into others.
+    assert [r['keys'][0]['value'] for r in top['rows']] == ['1', '2']
+    assert top['others']['values']['net_sales'] == '0.00'
+    assert top['others']['comparison']['net_sales'] == '400.00'
+    assert _compared_sum(top) == float(top['totals']['comparison']['net_sales']) == 700
+
+
+# ── #412: later dimensions in their real order ────────────────────────────────
+
+
+async def test_hours_follow_each_weekday_in_numeric_order(
+    client: AsyncClient, db: AsyncSession
+) -> None:
+    await seed_catalog(db)
+    for day, hour in ((2, 10), (2, 21), (2, 7), (2, 9), (2, 8), (3, 15), (3, 9)):
+        await sale(db, datetime(2026, 11, day, hour), [L('1', '116')])  # Monday 2, Tuesday 3
+
+    answer = await _query(
+        client, '2026-11-01', '2026-11-30', dimensions=['weekday', 'hour'], comparison=None
+    )
+
+    assert [[int(k['value']) for k in r['keys']] for r in answer['rows']] == [
+        [1, 7], [1, 8], [1, 9], [1, 10], [1, 21], [2, 9], [2, 15],
+    ]  # fmt: skip
