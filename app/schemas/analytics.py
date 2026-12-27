@@ -16,6 +16,7 @@ from app.core.config import settings
 from app.core.error_codes import ErrorCode
 from app.core.errors import DomainError
 from app.schemas import LocalDateTime
+from app.schemas.problem import WarningPart
 
 
 class MeasureKey(StrEnum):
@@ -474,6 +475,11 @@ class AnalyticsQueryResponse(BaseModel):
         description='True when one document can count in several rows (grouped by label, or '
         'orders by a line dimension), so rows can add up to more than the totals.'
     )
+    warnings: list[WarningPart] = Field(
+        default=[],
+        description='`analytics.history_missing` when a receivable measure reads a past month-end '
+        'never written: its values (and comparison) are null, not 0 (#414).',
+    )
 
 
 # ── Detail ────────────────────────────────────────────────────────────────────
@@ -637,6 +643,11 @@ class AnalyticsDetailResponse(BaseModel):
         'resolved to (#400). Always present in the route and view answers.',
     )
     end: date | None = None
+    warnings: list[WarningPart] = Field(
+        default=[],
+        description='Receivables: `analytics.history_missing` when the month-end listed was never '
+        'written; the list is then empty (#414).',
+    )
 
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
@@ -706,6 +717,11 @@ class AnalyticsDashboardResponse(BaseModel):
     kpis: list[AnalyticsKpi]
     series: list[AnalyticsSeries]
     alerts: list[AnalyticsAlert]
+    warnings: list[WarningPart] = Field(
+        default=[],
+        description='`analytics.history_missing` naming every receivable month-end a tile reads '
+        'that was never written; those tiles read null, the others are unaffected (#414).',
+    )
 
 
 # ── Kardex (spec 038, research R6) ────────────────────────────────────────────
@@ -834,6 +850,11 @@ class AnalyticsCustomerResponse(BaseModel):
         description="Spec 033's: what the customer owes across every facility at the receivable "
         "section's moment, the balance credit_utilization reads. A facility-scoped receivable "
         'can be less. Receivables family.'
+    )
+    warnings: list[WarningPart] = Field(
+        default=[],
+        description="The receivable section's: `analytics.history_missing` when its month-end was "
+        'never written; credit_utilization and owed_company are then null (#414).',
     )
 
 

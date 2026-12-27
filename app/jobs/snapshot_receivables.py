@@ -5,9 +5,12 @@
     uv run python -m app.jobs.snapshot_receivables --month 2026-03 --rebuild  # replace one month
 
 Run it early each month. Without arguments it writes every ended month after the last one written,
-or only the month that just ended when none is. A written month is skipped unless rebuilt. Each
-month is one `open_credit_orders(as_of=<month-end 23:59:59>)` call, spec 033's rule (R7), written
-in one transaction: its rows, or a marker when it had no open order.
+or only the month that just ended when none is: on empty tables (after a database refresh) a plain
+run writes that one month, so rebuild the history with `--from 2025-01` (README, "After a database
+refresh"). A month-end never written reads as null with `analytics.history_missing`, not 0 (#414).
+A written month is skipped unless rebuilt. Each month is one `open_credit_orders(as_of=<month-end
+23:59:59>)` call, spec 033's rule (R7), written in one transaction: its rows, or a marker when it
+had no open order.
 
 The customer's agent and credit limit are today's. Only the month that just ended is written at its
 month-end; every earlier one is backfilled and marks its limit `limit_historical = 0`. Months before

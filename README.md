@@ -98,6 +98,21 @@ MariaDB does not roll back DDL. If a migration fails partway, the statements bef
 failure remain applied and the migration is *not* recorded — the runner prints exactly
 which statement failed so you can finish or reverse it by hand.
 
+### After a database refresh
+
+A refresh (a reload of the database from a dump) leaves the receivable month-ends
+(`receivable_snapshot`, `receivable_snapshot_month`) empty or out of date. After applying the
+migrations, rebuild their history from the first stored month-end:
+
+```bash
+uv run python -m app.jobs.snapshot_receivables --from 2025-01
+```
+
+It writes every ended month-end not yet written. Until then analytics reads a past month-end as
+null with the warning `analytics.history_missing`, not as 0.00 (#414). A month-end written
+before the refresh is skipped: clear both tables first, or rebuild it with
+`--month YYYY-MM --rebuild`.
+
 ## Test
 
 ```bash

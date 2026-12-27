@@ -139,8 +139,9 @@ async def build(
             )  # fmt: skip
         )['summary']
         figures['credit_limit'] = summary['credit_limit']
-        figures['credit_utilization'] = summary['utilization']
-        figures['owed_company'] = summary['owed_company']
+        if not figures['receivable'].warnings:  # a month-end never written owes no zero (#414)
+            figures['credit_utilization'] = summary['utilization']
+            figures['owed_company'] = summary['owed_company']
     return AnalyticsCustomerResponse(
         as_of=local_now(),
         customer=customer.customer_id,
@@ -148,4 +149,5 @@ async def build(
         start=request.start,
         end=request.end,
         **figures,
+        warnings=figures['receivable'].warnings if figures['receivable'] else [],
     )

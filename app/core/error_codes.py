@@ -25,6 +25,8 @@ class ErrorCode(StrEnum):
     ANALYTICS_EXPORT_EXPIRED = 'analytics.export_expired', 410
     ANALYTICS_EXPORT_NOT_READY = 'analytics.export_not_ready', 409
     ANALYTICS_EXPORT_SOURCE_INVALID = 'analytics.export_source_invalid', 422
+    # A `warnings[]` item of a successful response, never raised: hence its 200.
+    ANALYTICS_HISTORY_MISSING = 'analytics.history_missing', 200
     ANALYTICS_PDF_TOO_LARGE = 'analytics.pdf_too_large', 422
     ANALYTICS_PERIOD_INVALID = 'analytics.period_invalid', 422
     ANALYTICS_PERIOD_NOT_MONTH_END = 'analytics.period_not_month_end', 422

@@ -46,6 +46,7 @@ from app.schemas.analytics import (
     StockOptions,
     VatTreatment,
 )
+from app.schemas.problem import WarningPart
 from app.services import accounts_service, commission_service, kardex_service
 from app.services.analytics import facts
 from app.services.analytics.catalog import (
@@ -1247,7 +1248,96 @@ async def execute(db: AsyncSession, prepared: Prepared) -> AnalyticsQueryRespons
         found: dict[Hashable, list[Mapping[str, Any]]] = {}
         for keys, job in fact_jobs(asked):
             found.update(zip(keys, await job(db), strict=True))
-    return await assemble(db, prepared, found)
+    response = await assemble(db, prepared, found)
+    without_history(prepared, response, await balances.unwritten(db, receivable_days(prepared)))
+    return response
+
+
+# ── Receivable month-ends never written (#414) ────────────────────────────────
+
+
+def receivable_days(prepared: Prepared) -> set[date]:
+    """Every day `prepared` reads a receivable balance at: today, or a stored month-end."""
+    return {
+        balances.read_day(moment, prepared.today)
+        for fact, slice_ in wanted(prepared)
+        if fact is Fact.RECEIVABLE
+        for moment in slice_.moments
+    }
+
+
+def history_missing(days: Iterable[date]) -> WarningPart:
+    """The warning naming the receivable month-ends never written, read as null rather than 0."""
+    named = [day.isoformat() for day in sorted(days)]
+    return WarningPart(
+        code=ErrorCode.ANALYTICS_HISTORY_MISSING,
+        detail=f'No receivable history is written for {", ".join(named)}',
+        params={'month_ends': named},
+    )
+
+
+def without_history(
+    prepared: Prepared, response: AnalyticsQueryResponse, unwritten: set[date]
+) -> set[date]:
+    """Null the receivable measures `response` read at a month-end in `unwritten`, there and in
+    their comparison, and warn naming those month-ends; the month-ends named. A month-end never
+    written has no rows to sum, which is no zero (#414)."""
+    definition = prepared.definition
+    measures = {m.value for m in definition.measures if Fact.RECEIVABLE in MEASURES[m].facts}
+    if not measures or not unwritten:
+        return set()
+    opening = {m for m in measures if MEASURES[MeasureKey(m)].opening}
+    base, total_slice, *before = _slices(prepared)
+    dimensions = list(definition.dimensions)
+    at = dimensions.index(DimensionKey.DATE) if DimensionKey.DATE in dimensions else None
+    position: dict[date, date] = {}
+    if before and at is not None:
+        here = buckets(definition.start, definition.end, definition.grain)
+        there = buckets(before[0].start, before[0].end, definition.grain)
+        position = dict(zip(here, there, strict=False))
+    named: set[date] = set()
+
+    def gone(slice_: facts.Slice, bucket: date | None) -> set[str]:
+        """The measures read at an unwritten month-end in `bucket` (None: the whole period)."""
+        plan = _plan(prepared, slice_)
+        placed = _collapsed(plan) if bucket is None else [p for p in plan if p.bucket == bucket]
+        found: set[str] = set()
+        for placement in placed:
+            for day, read in ((placement.end, measures), (placement.opening, opening)):
+                moment = None if day is None else balances.read_day(day, prepared.today)
+                if read and moment in unwritten:
+                    named.add(moment)
+                    found |= read
+        return found
+
+    def blank(row: AnalyticsRow, now: set[str], earlier: set[str]) -> None:
+        for name in now:
+            row.values[name] = None
+            if name in row.share:
+                row.share[name] = None
+        for name in earlier:
+            if row.comparison is not None:
+                row.comparison[name] = None
+        for name in now | earlier:
+            for figures in (row.change, row.change_pct):
+                if figures is not None:
+                    figures[name] = None
+
+    for row in response.rows:
+        bucket = date.fromisoformat(row.keys[at].value) if at is not None else None
+        earlier: set[str] = set()
+        if before and (at is None or bucket in position):
+            earlier = gone(before[0], position[bucket] if at is not None else None)
+        blank(row, gone(base, bucket), earlier)
+    for row, now, then in (
+        (response.others, base, before[0] if before else None),
+        (response.totals, total_slice, before[1] if before else None),
+    ):
+        if row is not None:
+            blank(row, gone(now, None), gone(then, None) if then is not None else set())
+    if named:
+        response.warnings.append(history_missing(named))
+    return named
 
 
 async def assemble(db: AsyncSession, prepared: Prepared, found: Found) -> AnalyticsQueryResponse:

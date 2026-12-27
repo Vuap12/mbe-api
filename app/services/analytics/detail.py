@@ -802,7 +802,11 @@ async def _receivables(
         )  # fmt: skip
     total = sum((d.base for d in documents), Decimal(0))
     sums = {'amount': engine.money(balances.cents(total))}
-    return AnalyticsDetailResponse(as_of=as_of, items=items, total=len(documents), sums=sums)
+    unwritten = await balances.unwritten(db, [day])
+    return AnalyticsDetailResponse(
+        as_of=as_of, items=items, total=len(documents), sums=sums,
+        warnings=[engine.history_missing(unwritten)] if unwritten else [],
+    )  # fmt: skip
 
 
 # ── Commissions (spec 038) ────────────────────────────────────────────────────

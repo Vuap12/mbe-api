@@ -13,6 +13,7 @@ from pydantic_core import PydanticCustomError
 
 from app.enums import CurrencyCode, PaymentMethod
 from app.schemas import LocalDateTime
+from app.schemas.problem import WarningPart
 from app.schemas.sales_quote import QuoteEmailRequest
 
 
@@ -79,6 +80,11 @@ class AccountsSummaryResponse(BaseModel):
         None,
         description='Customers only: the day the balances are at, today or the stored month-end '
         'the `as_of` parameter read (#388). Null on accounts payable.',
+    )
+    warnings: list[WarningPart] = Field(
+        default=[],
+        description='`analytics.history_missing` when the month-end `as_of` read was never '
+        'written: the list is then empty, not a sign that nobody owed anything (#414).',
     )
 
 
