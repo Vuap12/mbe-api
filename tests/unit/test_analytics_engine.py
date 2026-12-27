@@ -206,6 +206,48 @@ def test_a_null_measure_sorts_last_either_way() -> None:
     assert ordered[0] == (3,)
 
 
+def _keys(dimensions: list[DimensionKey], keys: list[tuple], **kw: object) -> list[tuple]:
+    """`keys` as `order_rows` orders them by `dimensions`, every value 1."""
+    items = [(key, {'net_sales': Decimal('1'), 'orders': Decimal('1')}) for key in keys]
+    definition = _definition(**kw).model_copy(update={'dimensions': dimensions})
+    return [key for key, _ in engine.order_rows(items, definition)]
+
+
+def test_ties_follow_each_dimensions_real_order_none_last() -> None:
+    """#412: hours after the weekday are numbers, not text: 7, 8, 9 before 10."""
+    hours = [(1, 10), (1, None), (1, 21), (1, 7), (2, 9), (1, 9), (1, 8)]
+
+    expected = [(1, 7), (1, 8), (1, 9), (1, 10), (1, 21), (1, None), (2, 9)]
+    assert _keys([DimensionKey.WEEKDAY, DimensionKey.HOUR], hours) == expected
+    # Sorting by a measure, every row ties: the same order.
+    assert _keys([DimensionKey.WEEKDAY, DimensionKey.HOUR], hours, sort='-net_sales') == expected
+    assert _keys([DimensionKey.WEEKDAY, DimensionKey.HOUR], hours, top=3) == expected
+
+
+def test_ties_follow_bucket_date_and_text_order() -> None:
+    aging = [(1, '90+'), (1, None), (1, '1-30'), (1, 'current'), (1, '31-60')]
+    due = [(1, '60+'), (1, '8-30'), (1, 'overdue'), (1, '1-7'), (1, '31-60')]
+    days = [(1, date(2026, 11, 10)), (1, None), (1, date(2026, 11, 9))]
+    brands = [(1, 'b'), (1, None), (1, 'a')]
+
+    assert _keys([DimensionKey.FACILITY, DimensionKey.AGING_BUCKET], aging, sort='orders') == [
+        (1, 'current'), (1, '1-30'), (1, '31-60'), (1, '90+'), (1, None),
+    ]  # fmt: skip
+    assert _keys([DimensionKey.FACILITY, DimensionKey.DUE_BUCKET], due) == [
+        (1, 'overdue'), (1, '1-7'), (1, '8-30'), (1, '31-60'), (1, '60+'),
+    ]  # fmt: skip
+    assert _keys([DimensionKey.FACILITY, DimensionKey.DATE], days) == [
+        (1, date(2026, 11, 9)), (1, date(2026, 11, 10)), (1, None),
+    ]  # fmt: skip
+    assert _keys([DimensionKey.FACILITY, DimensionKey.BRAND], brands) == [
+        (1, 'a'), (1, 'b'), (1, None),
+    ]  # fmt: skip
+    # A sort by the bucket itself follows the bucket order too.
+    assert _keys([DimensionKey.DUE_BUCKET], [(k,) for _, k in due], sort='-due_bucket') == [
+        ('60+',), ('31-60',), ('8-30',), ('1-7',), ('overdue',),
+    ]  # fmt: skip
+
+
 # ── Spec 038, T003: the balance kind (research R1) ────────────────────────────
 
 TODAY = date(2026, 11, 5)
