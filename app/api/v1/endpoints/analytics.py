@@ -182,7 +182,8 @@ async def read_detail(
 ) -> JSONResponse:
     """The documents behind an aggregate, paged and sorted, with sums over every page that equal
     it (FR-040–FR-042). Needs the family and read on the document kind. Without the cost privilege,
-    `cost` and `margin` are absent from every item and from `sums`."""
+    `cost` and `margin` are absent from every item and from `sums`, and so are `amount_with_cost`
+    and `cost_coverage` (#413)."""
     request, facility, cost = await detail.check(db, request, current)
     result = await detail.execute(db, request, facility, everything=False)
     return JSONResponse(detail.serialize_items(result, cost))
