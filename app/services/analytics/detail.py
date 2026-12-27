@@ -110,6 +110,10 @@ KIND_PRIVILEGE = {
 }
 COST_FLAGS = {DetailFlag.BELOW_COST, DetailFlag.WITHOUT_COST}
 SENSITIVE_KEYS = {'cost', 'margin'}
+#: How much of the list the cost covers (#413): left out of `sums` with `cost` and `margin`.
+SENSITIVE_SUMS = {'amount_with_cost', 'cost_coverage'}
+#: The kinds that sum cost, and so say how much of their amount it covers (#413).
+COSTED_KINDS = {DetailKind.ORDERS, DetailKind.LINES, DetailKind.REFUNDS}
 #: A stock pair's value is cost-derived too: left out of its figures and of `sums` (spec 038).
 SENSITIVE_VALUES = {'value'}
 #: What each stock flag selects (research R5).
@@ -230,6 +234,7 @@ def _base(request: AnalyticsDetailRequest, facility: int | None) -> Select:
             (c.collected_c + c.paid_out_c + c.store_c).label('amount_c'),
             literal(0).label('discount_c'), none.label('cost_c'), none.label('margin_c'),
             c.payment_method.label('payment_method'), none.label('vat_c'),
+            none.label('costed_c'),
         ]  # fmt: skip
         query = select(*columns)
     elif kind is DetailKind.LINES:
@@ -242,6 +247,7 @@ def _base(request: AnalyticsDetailRequest, facility: int | None) -> Select:
             case((c.costed == 1, c.cost_c), else_=None).label('cost_c'),
             case((c.costed == 1, c.sub_c - c.cost_c), else_=None).label('margin_c'),
             none.label('payment_method'), c.tax_c.label('vat_c'),
+            _costed(c, _cents(rows, request.vat)).label('costed_c'),
         ]  # fmt: skip
         query = select(*columns)
     else:
@@ -265,6 +271,9 @@ def _base(request: AnalyticsDetailRequest, facility: int | None) -> Select:
                 else none
             ).label('margin_c'),
             none.label('payment_method'), none.label('vat_c'),
+            (func.sum(_costed(c, _cents(rows, request.vat))) if has_cost else none).label(
+                'costed_c'
+            ),
         ]  # fmt: skip
         query = select(*columns)
     query = joins.apply(query.select_from(rows)).where(true(), *conditions)
@@ -275,6 +284,12 @@ def _base(request: AnalyticsDetailRequest, facility: int | None) -> Select:
 
 def _discount(c, vat: VatTreatment) -> ColumnElement:  # noqa: ANN001
     return c.disc_sub_c + c.disc_tax_c if vat is VatTreatment.INCLUDED else c.disc_sub_c
+
+
+def _costed(c, amount: ColumnElement) -> ColumnElement:  # noqa: ANN001
+    """`amount` of a line that has a cost, else 0: the line `cost` and `margin` count, as the
+    `cost_coverage` measure's `costed_sub_c` takes it (#413)."""
+    return case((c.costed == 1, amount), else_=0)
 
 
 # ── Running it ────────────────────────────────────────────────────────────────
@@ -331,6 +346,7 @@ async def _execute(
                 func.coalesce(func.sum(base.c.discount_c), 0),
                 func.coalesce(func.sum(base.c.cost_c), 0),
                 func.coalesce(func.sum(base.c.margin_c), 0),
+                func.coalesce(func.sum(base.c.costed_c), 0),
             )
         )
     ).one()
@@ -341,6 +357,9 @@ async def _execute(
         'cost': engine.money(aggregate[3]),
         'margin': engine.money(aggregate[4]),
     }
+    if request.kind in COSTED_KINDS:  # how much of `amount` the cost covers (#413)
+        sums['amount_with_cost'] = engine.money(aggregate[5])
+        sums['cost_coverage'] = engine.ratio(Decimal(aggregate[5]), Decimal(aggregate[0]))
     name, descending = parse_sort(request.sort)
     order = {'date': base.c.at, 'amount': base.c.amount_c, 'document': base.c.document_id}[name]
     page = (
@@ -530,7 +549,7 @@ def serialize_items(response: AnalyticsDetailResponse, cost_visible: bool) -> di
         if item.get('figures'):
             for key in SENSITIVE_VALUES:
                 item['figures']['values'].pop(key, None)
-    hidden = SENSITIVE_KEYS | SENSITIVE_VALUES
+    hidden = SENSITIVE_KEYS | SENSITIVE_VALUES | SENSITIVE_SUMS
     data['sums'] = {k: v for k, v in data['sums'].items() if k not in hidden}
     return data
 

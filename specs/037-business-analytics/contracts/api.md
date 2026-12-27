@@ -204,7 +204,7 @@ AnalyticsDetailResponse:
   as_of: datetime
   items: [AnalyticsDetailItem, ...]
   total: int
-  sums: dict               # amount, quantity, discount, cost and margin (the last two when visible) over every page: they equal the aggregate
+  sums: dict               # amount, quantity, discount, cost and margin (the last two when visible) over every page: they equal the aggregate; orders, lines and refunds add amount_with_cost and cost_coverage when visible (#413)
   start: date              # #400: the period run, the request's or the one a saved view resolved to
   end: date
 
@@ -253,13 +253,15 @@ AnalyticsDetailItem:
 | refunds paid out | `payments`, `flag=paid_out` | `sums.amount` |
 | store credit issued | `payments`, `flag=store_credit` | `sums.amount` |
 
-Derived measures reconcile as their parts: net sales = `lines` − `refunds` − `credit_notes` on `sums.amount`; units = `lines` − `refunds` on `sums.quantity`; cost of sales = `lines` − `refunds` on `sums.cost`; gross margin = `lines` − `refunds` on `sums.margin`. Costed net sales and the ratios have no drill of their own. Every `amount` is positive; the subtraction is the measure's, never the item's.
+Derived measures reconcile as their parts: net sales = `lines` − `refunds` − `credit_notes` on `sums.amount`; units = `lines` − `refunds` on `sums.quantity`; cost of sales = `lines` − `refunds` on `sums.cost`; gross margin = `lines` − `refunds` on `sums.margin`. Costed net sales = `lines` − `refunds` on `sums.amount_with_cost` with VAT excluded; the ratios have no drill of their own. Every `amount` is positive; the subtraction is the measure's, never the item's.
 
 **Payments' and lines' own columns** (#394), in `figures.values` as spec 038's kinds carry theirs:
 - `payments`: `reference`, `cash_session` (null without one), `verified` (`"true"` once verified, else `"false"`) and `currency` (`MXN`, `USD`, `EUR`).
 - `lines`: `unit_price` (the line's stored price before discount, four decimals), `discount` (the line's discount amount, the one `sums.discount` adds up), both with the request's VAT treatment as `amount`; `vat` (the line's VAT, with its document's rounding residual as in the fact) and `order_date` (the order's own date). The confirmation date is already the item's `date`.
 
 **Cost and margin keys**: for callers without the cost privilege, `cost` and `margin` are left out of every item and of `sums` (absent, not null). For holders, an uncosted line has `cost: null`.
+
+**Cost coverage** (#413): `cost` and `margin` add up only the lines that have a cost, while `amount` covers every item, so on `orders`, `lines` and `refunds` `sums` also says how much of the list the cost covers: `amount_with_cost`, the `amount` (with the request's VAT treatment) of the lines that have a cost, counted line by line, so an order or refund with cost on some lines counts only those; and `cost_coverage`, `amount_with_cost` ÷ `amount` to four decimals, null when `amount` is 0. A line has a cost as `cost`, `margin` and the `cost_coverage` measure decide it (the fact's `costed`), so with VAT excluded `amount_with_cost` = `cost` + `margin`. Both cover the whole filtered list, not the page, and are left out of `sums` with `cost` and `margin` for callers without the cost privilege. The other kinds, `orders` with `overdue` included, do not send them. Exports are unchanged: their TOTAL line sums item columns, and neither is one.
 
 A client opens the existing screen for `document_id`: `/sales-orders/{id}`, `/customer-refunds/{id}`, `/fiscal-documents/{id}` or `/customer-payments/{id}`.
 

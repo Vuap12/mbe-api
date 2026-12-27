@@ -227,3 +227,51 @@ async def test_every_alert_drills_to_exactly_its_count(
         assert listed.status_code == 200, listed.text
         assert listed.json()['total'] == alert['count'], alert['key']
         assert listed.json()['sums']['amount'] == alert['amount'], alert['key']
+
+
+JUNE = {'start': '2026-06-01', 'end': '2026-06-30'}
+
+
+@pytest.fixture
+async def june(db: AsyncSession) -> None:
+    """#413: an order with cost on one of its two lines, and seven refunds, two of them costed.
+    Each 116 line is 100.00 without VAT."""
+    await seed_catalog(db)
+    await sale(db, datetime(2026, 6, 1, 9, 0), [L('1', '116', cost='50'), L('1', '58')])
+    for n in range(7):
+        at = datetime(2026, 6, 2 + n, 10, 0)
+        order, lines = await sale(db, at, [L('1', '116', cost='40' if n < 2 else '0')])
+        await refund(db, order, [(lines[0], '1', L('1', '116'))], at)
+
+
+async def test_cost_sums_say_how_much_of_the_list_they_cover(
+    client: AsyncClient, june: None
+) -> None:
+    expected = {
+        'refunds': ('700.00', '200.00', '0.2857'),
+        'orders': ('850.00', '300.00', '0.3529'),  # the mixed order counts its costed line only
+        'lines': ('850.00', '300.00', '0.3529'),
+    }
+    for kind, (amount, with_cost, coverage) in expected.items():
+        whole = (await _detail(client, kind, **JUNE))['sums']
+        page = (await _detail(client, kind, **JUNE, limit=1))['sums']
+
+        assert (whole['amount'], whole['amount_with_cost'], whole['cost_coverage']) == (
+            amount, with_cost, coverage,
+        ), kind  # fmt: skip
+        assert page == whole, kind  # the whole filtered list, not the page
+
+    included = (await _detail(client, 'refunds', **JUNE, vat='included'))['sums']
+    assert (included['amount'], included['amount_with_cost']) == ('812.00', '232.00')
+    assert included['cost_coverage'] == '0.2857'
+    # As the query's `costed_net_sales` takes it: the lines' less the refunds'.
+    costed = (await _query(client, 'costed_net_sales', **JUNE))['costed_net_sales']
+    lines = (await _detail(client, 'lines', **JUNE))['sums']
+    refunds = (await _detail(client, 'refunds', **JUNE))['sums']
+    assert Decimal(lines['amount_with_cost']) - Decimal(refunds['amount_with_cost']) == Decimal(
+        costed
+    )
+    empty = (await _detail(client, 'refunds', start='2026-07-01', end='2026-07-31'))['sums']
+    assert empty['amount'] == '0.00' and empty['cost_coverage'] is None
+    payments = (await _detail(client, 'payments', **JUNE))['sums']
+    assert 'amount_with_cost' not in payments and 'cost_coverage' not in payments
