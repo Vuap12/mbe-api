@@ -17,6 +17,7 @@ from app.schemas.analytics import (
     ExportFormat,
 )
 from app.services.analytics import exports
+from app.services.analytics.catalog import DIMENSIONS, MEASURES
 from app.services.analytics.exports import Column, Table
 
 
@@ -164,3 +165,13 @@ async def test_coded_filter_values_none_and_cash_sessions_are_written_in_spanish
         'Rango de antigüedad: Al corriente, 31–60 días; '
         'Rango de vencimiento: Vence en 31–60 días'
     )
+
+
+def test_every_measure_and_dimension_has_a_spanish_header() -> None:
+    """#409: a query export names every catalog key as mbe-ui does, never by its English label."""
+    assert set(exports.MEASURE_NAMES) == set(MEASURES)
+    assert set(exports.DIMENSION_NAMES) == set(DIMENSIONS)
+    named = [(exports.MEASURE_NAMES, MEASURES), (exports.DIMENSION_NAMES, DIMENSIONS)]
+    for names, catalog in named:
+        for key, name in names.items():
+            assert name and name != catalog[key].label, key
