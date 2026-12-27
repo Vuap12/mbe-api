@@ -1052,8 +1052,27 @@ def key_value(value: Any) -> str | None:
 # ── The query ─────────────────────────────────────────────────────────────────
 
 
-def _tiebreak(key: Key) -> tuple:
-    return tuple((v is None, str(v)) for v in key)
+#: The forecast's buckets in order (`balances.due_bucket`).
+DUE_BUCKETS = ('overdue', '1-7', '8-30', '31-60', '60+')
+
+
+def _rank(dimension: DimensionKey, value: Any) -> Any:
+    """A value's place in its dimension's real order (#412): buckets in bucket order, numbers,
+    dates and text as themselves."""
+    match dimension:
+        case DimensionKey.AGING_BUCKET:
+            return accounts_service.BUCKETS.index(value)  # current, 1-30, …, 90+
+        case DimensionKey.DUE_BUCKET:
+            return DUE_BUCKETS.index(value)
+    return value
+
+
+def _tiebreak(key: Key, dimensions: Sequence[DimensionKey]) -> tuple:
+    """`key` in each dimension's real order, "none" last."""
+    return tuple(
+        (v is None, None if v is None else _rank(d, v))
+        for d, v in zip(dimensions, key, strict=True)
+    )
 
 
 def order_rows(
@@ -1063,7 +1082,12 @@ def order_rows(
     """The requested sort; otherwise the first dimension ascending, or with `top` the first
     measure descending. Ties break by key, and "none" or null values go last, so the order is
     stable across runs."""
-    dimensions = [d.value for d in definition.dimensions]
+    keys = list(definition.dimensions)
+    dimensions = [d.value for d in keys]
+
+    def by_key(item: tuple[Key, dict[str, Decimal | None]]) -> tuple:
+        return _tiebreak(item[0], keys)
+
     sort = definition.sort
     if sort is None:
         if definition.top is not None:
@@ -1071,7 +1095,7 @@ def order_rows(
         elif dimensions:
             sort = dimensions[0]
         else:
-            return sorted(items, key=lambda item: _tiebreak(item[0]))
+            return sorted(items, key=by_key)
     name = sort.removeprefix('-')
 
     def value(item: tuple[Key, dict[str, Decimal | None]]) -> Any:
@@ -1079,13 +1103,11 @@ def order_rows(
         if name not in dimensions:
             return values.get(name)
         found = key[dimensions.index(name)]
-        if name == DimensionKey.AGING_BUCKET and found is not None:
-            return accounts_service.BUCKETS.index(found)  # current, 1-30, …, 90+
-        return found
+        return None if found is None else _rank(DimensionKey(name), found)
 
-    present = sorted((i for i in items if value(i) is not None), key=lambda i: _tiebreak(i[0]))
+    present = sorted((i for i in items if value(i) is not None), key=by_key)
     present.sort(key=value, reverse=sort.startswith('-'))  # stable: ties keep the key order
-    missing = sorted((i for i in items if value(i) is None), key=lambda i: _tiebreak(i[0]))
+    missing = sorted((i for i in items if value(i) is None), key=by_key)
     return present + missing
 
 
@@ -1345,6 +1367,16 @@ async def assemble(db: AsyncSession, prepared: Prepared, found: Found) -> Analyt
             here = buckets(definition.start, definition.end, definition.grain)
             there = buckets(before_start, before_end, definition.grain)
             position = dict(zip(here, there, strict=False))
+    if previous is not None and width:  # every group with a comparison value (#411)
+        back = {there: here for here, there in position.items()}
+        for there in previous.sums:
+            key = there
+            if at is not None:
+                if there[at] not in back:  # past the current period's last bucket
+                    continue
+                key = (*there[:at], back[there[at]], *there[at + 1 :])
+            merged.sums.setdefault(key, {})
+            merged.labels.setdefault(key, previous.labels.get(there, [None] * width))
     if at is not None and definition.fill_dates:  # every bucket of the period (#402)
         groups = {key[:at] + key[at + 1 :] for key in merged.sums}
         if previous is not None:

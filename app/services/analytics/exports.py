@@ -64,7 +64,7 @@ from app.schemas.analytics import (
 )
 from app.services import fk_expansion, print_contexts
 from app.services.analytics import customer, dashboard, detail, engine, kardex
-from app.services.analytics.catalog import DIMENSIONS, MEASURE_FAMILIES, MEASURES, Family
+from app.services.analytics.catalog import MEASURE_FAMILIES, MEASURES, Family
 
 log = logging.getLogger(__name__)
 
@@ -251,29 +251,51 @@ def _unit(measure: str) -> str:
 
 
 def query_table(result: AnalyticsQueryResponse, cover: list[tuple[str, str]]) -> Table:
-    """The dimension columns then the measure columns; "others", then the totals, last."""
+    """The dimension columns then the measure columns, named in Spanish as mbe-ui names them
+    (#409); with a comparison each measure is followed by its comparison, change and change %, as
+    the engine gives them. "(otros)", then the totals, last."""
     definition = result.definition
     day_dates = definition.grain.value == 'day'
     columns = [
         Column(
-            d.value, DIMENSIONS[d].label, 'date' if d is DimensionKey.DATE and day_dates else 'text'
+            d.value, DIMENSION_NAMES[d], 'date' if d is DimensionKey.DATE and day_dates else 'text'
         )
         for d in definition.dimensions
     ] or [Column('total', '', 'text')]
-    columns += [Column(m.value, MEASURES[m].label, MEASURES[m].unit) for m in definition.measures]
-    measures = [m.value for m in definition.measures]
+    compared = definition.comparison is not None
+    figures: list[tuple[str, str]] = []  # (row field, measure) per measure column
+    for m in definition.measures:
+        name, unit = MEASURE_NAMES[m], MEASURES[m].unit
+        columns.append(Column(m.value, name, unit))
+        figures.append(('values', m.value))
+        if compared:
+            columns += [
+                Column(f'{m.value}_comparison', f'{name} · comparación', unit),
+                Column(f'{m.value}_change', f'{name} · cambio', unit),
+                Column(f'{m.value}_change_pct', f'{name} · cambio %', 'ratio'),
+            ]
+            figures += [(part, m.value) for part in ('comparison', 'change', 'change_pct')]
     blank = [None] * (max(len(definition.dimensions), 1) - 1)
 
     def keys_of(row: Any) -> list[Any]:
         return [
-            date.fromisoformat(key.value) if column.unit == 'date' and key.value else key.label
+            date.fromisoformat(key.value)
+            if column.unit == 'date' and key.value
+            else value_name(
+                key.dimension,
+                None if key.value is None else engine.parse_value(key.dimension, key.value),
+                key.label,
+            )
             for key, column in zip(row.keys, columns, strict=False)
         ]
 
-    rows = [keys_of(row) + [row.values.get(m) for m in measures] for row in result.rows]
+    def values_of(row: Any) -> list[Any]:
+        return [(getattr(row, part) or {}).get(m) for part, m in figures]
+
+    rows = [keys_of(row) + values_of(row) for row in result.rows]
     if result.others is not None:
-        rows.append(['(others)', *blank, *(result.others.values.get(m) for m in measures)])
-    totals = ['TOTAL', *blank, *(result.totals.values.get(m) for m in measures)]
+        rows.append(['(otros)', *blank, *values_of(result.others)])
+    totals = ['TOTAL', *blank, *values_of(result.totals)]
     return Table('Consulta', columns, rows, totals, cover)
 
 
@@ -803,6 +825,89 @@ DIMENSION_NAMES = {
     DimensionKey.DOCUMENT_STATUS: 'Estado del documento',
     DimensionKey.DOCUMENT_TYPE: 'Tipo de documento',
 }
+#: Each measure's name, as the mbe-ui `analyticsMeasure*` strings name it (#409).
+MEASURE_NAMES = {
+    MeasureKey.GROSS_SALES: 'Ventas brutas',
+    MeasureKey.DISCOUNTS: 'Descuentos',
+    MeasureKey.REFUNDS: 'Devoluciones',
+    MeasureKey.CREDIT_NOTES: 'Notas de crédito',
+    MeasureKey.NET_SALES: 'Ventas netas',
+    MeasureKey.COSTED_NET_SALES: 'Ventas netas con costo',
+    MeasureKey.COST_COVERAGE: 'Cobertura de costo',
+    MeasureKey.COST_OF_SALES: 'Costo de ventas',
+    MeasureKey.GROSS_MARGIN: 'Utilidad bruta',
+    MeasureKey.MARGIN_PCT: 'Margen %',
+    MeasureKey.UNITS_SOLD: 'Unidades vendidas',
+    MeasureKey.UNITS_REFUNDED: 'Unidades devueltas',
+    MeasureKey.UNITS: 'Unidades netas',
+    MeasureKey.ORDERS: 'Pedidos',
+    MeasureKey.AVERAGE_TICKET: 'Ticket promedio',
+    MeasureKey.COLLECTED: 'Cobrado',
+    MeasureKey.REFUNDS_PAID_OUT: 'Devoluciones pagadas',
+    MeasureKey.STORE_CREDIT_ISSUED: 'Saldo a favor emitido',
+    MeasureKey.PAYMENTS: 'Pagos',
+    MeasureKey.ON_HAND: 'Existencia',
+    MeasureKey.RESERVED: 'Reservado',
+    MeasureKey.AVAILABLE: 'Disponible',
+    MeasureKey.IN_TRANSIT: 'En tránsito',
+    MeasureKey.STOCK_VALUE: 'Valor del inventario',
+    MeasureKey.STOCK_COST_COVERAGE: 'Cobertura de costo del inventario',
+    MeasureKey.UNCOSTED_QUANTITY: 'Cantidad sin costo',
+    MeasureKey.UNITS_IN: 'Unidades que entran',
+    MeasureKey.UNITS_OUT: 'Unidades que salen',
+    MeasureKey.UNITS_IN_VALUE: 'Valor de las entradas',
+    MeasureKey.UNITS_OUT_VALUE: 'Valor de las salidas',
+    MeasureKey.MOVEMENT_DOCUMENTS: 'Documentos de movimiento',
+    MeasureKey.SALES_VELOCITY: 'Velocidad de venta',
+    MeasureKey.DAYS_OF_COVER: 'Días de cobertura',
+    MeasureKey.STOCK_OUT_PAIRS: 'Productos sin existencia',
+    MeasureKey.BELOW_REORDER_PAIRS: 'Productos bajo punto de reorden',
+    MeasureKey.SUGGESTED_QUANTITY: 'Cantidad sugerida',
+    MeasureKey.DEAD_STOCK_QUANTITY: 'Cantidad sin movimiento',
+    MeasureKey.DEAD_STOCK_VALUE: 'Valor sin movimiento',
+    MeasureKey.SLOW_STOCK_QUANTITY: 'Cantidad de lento movimiento',
+    MeasureKey.SLOW_STOCK_VALUE: 'Valor de lento movimiento',
+    MeasureKey.TURNOVER: 'Rotación',
+    MeasureKey.DAYS_OF_INVENTORY: 'Días de inventario',
+    MeasureKey.RECEIVABLE: 'Por cobrar',
+    MeasureKey.RECEIVABLE_CURRENT: 'Por cobrar vigente',
+    MeasureKey.RECEIVABLE_OVERDUE: 'Por cobrar vencido',
+    MeasureKey.OPEN_ORDERS: 'Pedidos abiertos',
+    MeasureKey.CREDIT_SALES: 'Ventas a crédito',
+    MeasureKey.COLLECTED_ON_CREDIT: 'Cobrado de crédito',
+    MeasureKey.DUE_IN_PERIOD: 'Vence en el periodo',
+    MeasureKey.DUE_COLLECTED: 'Cobrado de lo vencido',
+    MeasureKey.DSO: 'Días de cobro (DSO)',
+    MeasureKey.CEI: 'Efectividad de cobranza (CEI)',
+    MeasureKey.CREDIT_LIMIT: 'Límite de crédito',
+    MeasureKey.CREDIT_UTILIZATION: 'Uso del crédito',
+    MeasureKey.PAYABLE: 'Por pagar',
+    MeasureKey.PAYABLE_CURRENT: 'Por pagar vigente',
+    MeasureKey.PAYABLE_OVERDUE: 'Por pagar vencido',
+    MeasureKey.OPEN_PURCHASE_ORDERS: 'Órdenes de compra abiertas',
+    MeasureKey.COMMISSION: 'Comisión',
+    MeasureKey.COMMISSION_BASE: 'Base de comisión',
+    MeasureKey.COMMISSION_LINES: 'Partidas con comisión',
+    MeasureKey.INVOICED: 'Facturado',
+    MeasureKey.INVOICES: 'Facturas',
+    MeasureKey.STANDALONE_INVOICED: 'Facturado sin pedido',
+    MeasureKey.PAYMENT_RECEIPTS: 'Recibos de pago',
+    MeasureKey.OUTPUT_VAT: 'IVA trasladado',
+    MeasureKey.INVOICED_SALES: 'Ventas facturadas',
+    MeasureKey.UNINVOICED_SALES: 'Ventas sin facturar',
+    MeasureKey.INVOICE_COVERAGE: 'Cobertura de facturación',
+    MeasureKey.INVOICING_LAG: 'Retraso de facturación',
+    MeasureKey.FISCAL_DOCUMENTS: 'Documentos fiscales',
+    MeasureKey.CREDITED: 'Acreditado',
+    MeasureKey.PURCHASES: 'Compras',
+    MeasureKey.PURCHASE_QUANTITY: 'Cantidad comprada',
+    MeasureKey.RECEIVED_QUANTITY: 'Cantidad recibida',
+    MeasureKey.PURCHASE_ORDERS: 'Órdenes de compra',
+    MeasureKey.AVERAGE_PURCHASE_PRICE: 'Precio promedio de compra',
+    MeasureKey.AVERAGE_SALE_PRICE: 'Precio promedio de venta',
+    MeasureKey.PURCHASE_SALE_SPREAD: 'Diferencia compra-venta',
+    MeasureKey.PURCHASE_SALE_SPREAD_PCT: 'Diferencia compra-venta %',
+}
 #: The coded filter values in Spanish, per dimension: the buckets and movement types as mbe-ui
 #: names them (`agingBucketLabel`, `dueBucketLabel`, `kardexSourceLabel`); an issuer's RFC is
 #: written as given.
@@ -865,6 +970,22 @@ OWN_NAMES = {
 }
 
 
+def value_name(dimension: DimensionKey, value: Any, label: str) -> str:
+    """A dimension value in Spanish as mbe-ui shows it: "none", coded values, weekdays, payment
+    methods and cash sessions; any other value by its `label`."""
+    if value is None:
+        return 'Sin agente' if dimension in NO_AGENT else 'Sin valor'
+    if dimension in VALUE_NAMES:
+        return VALUE_NAMES[dimension].get(value, label)
+    if dimension is DimensionKey.WEEKDAY:
+        return dict(WEEKDAYS).get(value, label)
+    if dimension is DimensionKey.PAYMENT_METHOD:
+        return formatting.method_name(value)
+    if dimension is DimensionKey.CASH_SESSION:
+        return f'Sesión {value}'
+    return label
+
+
 async def _filter_names(db: AsyncSession, request: Any) -> str:
     """Each filter as "<dimension>: <values>", the values named as the query rows label them
     (`engine.resolve_labels`), coded values and "none" in Spanish as mbe-ui shows them, brand and
@@ -880,23 +1001,29 @@ async def _filter_names(db: AsyncSession, request: Any) -> str:
             looked_up |= {(dimension, k): row.name for k, row in rows.items()}
 
         def name(value: Any, given: str) -> str:
-            if value is None:
-                return 'Sin agente' if dimension in NO_AGENT else 'Sin valor'
-            if dimension in (DimensionKey.BRAND, DimensionKey.MODEL):
+            if value is not None and dimension in (DimensionKey.BRAND, DimensionKey.MODEL):
                 return given
-            if dimension in VALUE_NAMES:
-                return VALUE_NAMES[dimension].get(value, given)
-            if dimension is DimensionKey.WEEKDAY:
-                return dict(WEEKDAYS).get(value, given)
-            if dimension is DimensionKey.PAYMENT_METHOD:
-                return formatting.method_name(value)
-            if dimension is DimensionKey.CASH_SESSION:
-                return f'Sesión {value}'
-            return engine.key_label(dimension, value, grain, looked_up, None)
+            label = engine.key_label(dimension, value, grain, looked_up, None)
+            return value_name(dimension, value, label)
 
         names = [name(v, given) for v, given in zip(values, item.values, strict=True)]
         written.append(f'{DIMENSION_NAMES[dimension]}: {", ".join(names)}')
     return '; '.join(written) or 'Ninguno'
+
+
+def _query_order(request: AnalyticsQueryRequest) -> list[tuple[str, str]]:
+    """A query's sort and row limit as Explorar's definition panel words them (#409): "Ordenar
+    por" "<name> (descendente)" or "(ascendente)", and "Primeros" N."""
+    lines = []
+    if request.sort:
+        key = request.sort.removeprefix('-')
+        names = {k.value: v for k, v in (*DIMENSION_NAMES.items(), *MEASURE_NAMES.items())}
+        name = names[key]
+        order = 'descendente' if request.sort.startswith('-') else 'ascendente'
+        lines.append(('Ordenar por', f'{name} ({order})'))
+    if request.top is not None:
+        lines.append(('Primeros', str(request.top)))
+    return lines
 
 
 async def _cover(db: AsyncSession, checked: Checked) -> list[tuple[str, str]]:
@@ -911,6 +1038,8 @@ async def _cover(db: AsyncSession, checked: Checked) -> list[tuple[str, str]]:
     comparison = getattr(request, 'comparison', None)
     lines.append(('Comparación', COMPARISON_NAMES.get(comparison or '', 'Ninguna')))
     lines.append(('Filtros', await _filter_names(db, request)))
+    if isinstance(request, AnalyticsQueryRequest):
+        lines += _query_order(request)
     vat = getattr(request, 'vat', None)
     lines.append(('IVA', 'Incluido' if vat is not None and vat.value == 'included' else 'Sin IVA'))
     lines.append(('Generado', local_now().isoformat(sep=' ', timespec='minutes')))
