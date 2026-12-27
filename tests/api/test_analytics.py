@@ -499,15 +499,16 @@ async def test_cost_keys_are_absent_without_the_privilege_and_null_with_it(
     db: AsyncSession,  # noqa: F811
     priced: None,
 ) -> None:
-    await grant(db, SALES, SystemObject.SALES_ORDERS)
-    without = (await http.post(f'{BASE}/detail', json=detail_body('lines'))).json()
+    await grant(db, SALES, SystemObject.SALES_ORDERS, SystemObject.CUSTOMER_REFUNDS)
+    kinds = ('lines', 'orders', 'refunds')  # #413: every kind that sums cost
+    without = [(await http.post(f'{BASE}/detail', json=detail_body(k))).json() for k in kinds]
     await grant(db, SystemObject.GROSS_PROFITS_BY_PRODUCT)
     with_cost = (await http.post(f'{BASE}/detail', json=detail_body('lines'))).json()
 
-    assert sensitive_keys(without) == set()
+    assert [sensitive_keys(body) for body in without] == [set()] * len(kinds)
     assert all('cost' in item and 'margin' in item for item in with_cost['items'])
     assert None in {item['cost'] for item in with_cost['items']}  # the uncosted line
-    assert {'cost', 'margin'} <= set(with_cost['sums'])
+    assert {'cost', 'margin', 'amount_with_cost', 'cost_coverage'} <= set(with_cost['sums'])
 
 
 @pytest.mark.parametrize('flag', ['below_cost', 'without_cost'])

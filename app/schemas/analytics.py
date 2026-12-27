@@ -633,9 +633,11 @@ class AnalyticsDetailResponse(BaseModel):
     as_of: LocalDateTime
     items: list[AnalyticsDetailItem]
     total: int
-    sums: dict[str, Decimal] = Field(
+    sums: dict[str, Decimal | None] = Field(
         description='amount, quantity, discount, and cost and margin for holders of the cost '
-        'privilege, over every page: they equal the aggregate.'
+        'privilege, over every page: they equal the aggregate. Orders, lines and refunds add, '
+        'for holders, amount_with_cost (the amount of the lines that have a cost) and '
+        'cost_coverage (amount_with_cost ÷ amount, null when amount is 0) (#413).'
     )
     start: date | None = Field(
         default=None,

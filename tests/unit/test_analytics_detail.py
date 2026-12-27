@@ -50,8 +50,11 @@ def _response(cost: Decimal | None) -> AnalyticsDetailResponse:
         as_of=datetime(2026, 5, 4),
         items=[item],
         total=1,
-        sums={'amount': Decimal('100.00'), 'cost': Decimal('0.00'), 'margin': Decimal('0.00')},
-    )
+        sums={
+            'amount': Decimal('100.00'), 'cost': Decimal('0.00'), 'margin': Decimal('0.00'),
+            'amount_with_cost': Decimal('0.00'), 'cost_coverage': Decimal('0.0000'),
+        },
+    )  # fmt: skip
 
 
 def test_without_the_cost_privilege_the_keys_are_absent() -> None:

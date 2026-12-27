@@ -10,6 +10,7 @@ fact is asked for moments rather than a period, and each moment's values fill th
 ends on it; the totals are the values at the period's end.
 """
 
+import unicodedata
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -932,11 +933,13 @@ def moment_shares(
 async def resolve_labels(
     db: AsyncSession, dimensions: Sequence[DimensionKey], keys: Iterable[Key]
 ) -> dict[tuple[DimensionKey, Any], str]:
-    """Display text for every entity value in `keys`: one query per entity dimension."""
+    """Display text for every entity, brand or model value in `keys`: one query per dimension."""
     keys = list(keys)
     found: dict[tuple[DimensionKey, Any], str] = {}
     for index, dimension in enumerate(dimensions):
-        kind = str if dimension is DimensionKey.ISSUER else int  # an issuer's key is its RFC
+        # An issuer's key is its RFC; a brand's or model's, its lowercase text.
+        textual = (DimensionKey.ISSUER, DimensionKey.BRAND, DimensionKey.MODEL)
+        kind = str if dimension in textual else int
         ids = sorted({key[index] for key in keys if isinstance(key[index], kind)})
         if not ids:
             continue
@@ -967,6 +970,15 @@ async def resolve_labels(
                 rows = select(Supplier.supplier_id, Supplier.name).where(
                     Supplier.supplier_id.in_(ids)
                 )
+            case DimensionKey.BRAND | DimensionKey.MODEL:
+                # The spelling most products use; a tie, the first in byte order (#410).
+                folded = {_folded(key): key for key in ids}
+                spelt = (await db.execute(facts.spellings(dimension, ids))).all()
+                for spelling, _ in sorted(spelt, key=lambda row: (-row[1], bytes(row[0]))):
+                    text = bytes(spelling).decode()
+                    if (key := folded.get(_folded(text))) is not None:
+                        found.setdefault((dimension, key), text)
+                continue
             case DimensionKey.ISSUER:  # unnamed, it reads as its RFC
                 rows = select(TaxpayerIssuer.taxpayer_issuer_id, TaxpayerIssuer.name).where(
                     TaxpayerIssuer.taxpayer_issuer_id.in_(ids), TaxpayerIssuer.name.is_not(None)
@@ -976,6 +988,14 @@ async def resolve_labels(
         for value, text in (await db.execute(rows)).all():
             found[(dimension, value)] = text
     return found
+
+
+def _folded(text: str) -> str:
+    """`text` without case or accents, to tell which key a spelling belongs to as the database's
+    case- and accent-insensitive comparison grouped it ("Económica" is "economica")."""
+    return ''.join(
+        c for c in unicodedata.normalize('NFKD', text.casefold()) if not unicodedata.combining(c)
+    )
 
 
 def key_label(
@@ -1033,8 +1053,27 @@ def key_value(value: Any) -> str | None:
 # ── The query ─────────────────────────────────────────────────────────────────
 
 
-def _tiebreak(key: Key) -> tuple:
-    return tuple((v is None, str(v)) for v in key)
+#: The forecast's buckets in order (`balances.due_bucket`).
+DUE_BUCKETS = ('overdue', '1-7', '8-30', '31-60', '60+')
+
+
+def _rank(dimension: DimensionKey, value: Any) -> Any:
+    """A value's place in its dimension's real order (#412): buckets in bucket order, numbers,
+    dates and text as themselves."""
+    match dimension:
+        case DimensionKey.AGING_BUCKET:
+            return accounts_service.BUCKETS.index(value)  # current, 1-30, …, 90+
+        case DimensionKey.DUE_BUCKET:
+            return DUE_BUCKETS.index(value)
+    return value
+
+
+def _tiebreak(key: Key, dimensions: Sequence[DimensionKey]) -> tuple:
+    """`key` in each dimension's real order, "none" last."""
+    return tuple(
+        (v is None, None if v is None else _rank(d, v))
+        for d, v in zip(dimensions, key, strict=True)
+    )
 
 
 def order_rows(
@@ -1044,7 +1083,12 @@ def order_rows(
     """The requested sort; otherwise the first dimension ascending, or with `top` the first
     measure descending. Ties break by key, and "none" or null values go last, so the order is
     stable across runs."""
-    dimensions = [d.value for d in definition.dimensions]
+    keys = list(definition.dimensions)
+    dimensions = [d.value for d in keys]
+
+    def by_key(item: tuple[Key, dict[str, Decimal | None]]) -> tuple:
+        return _tiebreak(item[0], keys)
+
     sort = definition.sort
     if sort is None:
         if definition.top is not None:
@@ -1052,7 +1096,7 @@ def order_rows(
         elif dimensions:
             sort = dimensions[0]
         else:
-            return sorted(items, key=lambda item: _tiebreak(item[0]))
+            return sorted(items, key=by_key)
     name = sort.removeprefix('-')
 
     def value(item: tuple[Key, dict[str, Decimal | None]]) -> Any:
@@ -1060,13 +1104,11 @@ def order_rows(
         if name not in dimensions:
             return values.get(name)
         found = key[dimensions.index(name)]
-        if name == DimensionKey.AGING_BUCKET and found is not None:
-            return accounts_service.BUCKETS.index(found)  # current, 1-30, …, 90+
-        return found
+        return None if found is None else _rank(DimensionKey(name), found)
 
-    present = sorted((i for i in items if value(i) is not None), key=lambda i: _tiebreak(i[0]))
+    present = sorted((i for i in items if value(i) is not None), key=by_key)
     present.sort(key=value, reverse=sort.startswith('-'))  # stable: ties keep the key order
-    missing = sorted((i for i in items if value(i) is None), key=lambda i: _tiebreak(i[0]))
+    missing = sorted((i for i in items if value(i) is None), key=by_key)
     return present + missing
 
 
@@ -1415,6 +1457,16 @@ async def assemble(db: AsyncSession, prepared: Prepared, found: Found) -> Analyt
             here = buckets(definition.start, definition.end, definition.grain)
             there = buckets(before_start, before_end, definition.grain)
             position = dict(zip(here, there, strict=False))
+    if previous is not None and width:  # every group with a comparison value (#411)
+        back = {there: here for here, there in position.items()}
+        for there in previous.sums:
+            key = there
+            if at is not None:
+                if there[at] not in back:  # past the current period's last bucket
+                    continue
+                key = (*there[:at], back[there[at]], *there[at + 1 :])
+            merged.sums.setdefault(key, {})
+            merged.labels.setdefault(key, previous.labels.get(there, [None] * width))
     if at is not None and definition.fill_dates:  # every bucket of the period (#402)
         groups = {key[:at] + key[at + 1 :] for key in merged.sums}
         if previous is not None:

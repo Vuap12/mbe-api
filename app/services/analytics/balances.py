@@ -187,9 +187,10 @@ class ProductInfo:
 
 
 def _text(value: str | None) -> tuple[str | None, str | None]:
-    """Brand and model group by their trimmed, case-insensitive value, as the SQL facts do."""
+    """Brand and model group by their trimmed, case-insensitive value, as the SQL facts do; their
+    label is looked up across the catalog (`engine.resolve_labels`, #410)."""
     trimmed = (value or '').strip()
-    return (trimmed.lower(), trimmed) if trimmed else (None, None)
+    return (trimmed.lower(), None) if trimmed else (None, None)
 
 
 def keys_of(pair: Pair, dimension: DimensionKey, info: ProductInfo) -> list[tuple[Any, str | None]]:

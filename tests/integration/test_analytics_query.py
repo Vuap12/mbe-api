@@ -12,7 +12,8 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.enums import PaymentTerms, PaymentType
+from app.enums import CurrencyCode, EntityStatus, PaymentTerms, PaymentType
+from app.models.product import Product
 from app.services import totals
 from app.services.analytics import cache
 from app.services.cash_session_service import cut_figures
@@ -26,6 +27,7 @@ from tests.integration.analytics_seed import (
     sale,
     seed_catalog,
 )
+from tests.integration.seed import UNIT
 
 pytestmark = pytest.mark.usefixtures('seeded')
 
@@ -381,6 +383,58 @@ async def test_brand_groups_trimmed_and_case_insensitive(client: AsyncClient, mo
     labels = {r['keys'][0]['label'] for r in result['rows']}
     assert labels <= {'Cemex', 'cemex', '(none)'}
     assert filtered['totals']['values']['units'] == '7.0000'
+
+
+async def _branded(db: AsyncSession, spellings: dict[int, str]) -> None:
+    """Products whose brand and model are spelt so."""
+    for product_id, text in spellings.items():
+        db.add(
+            Product(
+                product_id=product_id, code=f'P{product_id}', name=f'Producto {product_id}',
+                photo='x.png', unit_of_measurement=UNIT, stockable=False, perishable=False,
+                seriable=False, purchasable=True, salable=True, invoiceable=True,
+                tax_rate=Decimal('0.16'), tax_included=True, price_type=0,
+                currency=CurrencyCode.MXN, min_order_qty=1, status=EntityStatus.ACTIVE,
+                stock_verification=False, brand=text, model=text,
+            )
+        )  # fmt: skip
+    await db.commit()
+
+
+async def test_brand_and_model_labels_are_the_catalogs_most_used_spelling(
+    client: AsyncClient, db: AsyncSession, month: None
+) -> None:
+    """#410: the label is the spelling most products use, whichever sold; a tie, byte order."""
+    await _branded(
+        db,
+        {4: 'CASA MAESTRA', 5: 'CASA MAESTRA', 6: ' CASA MAESTRA ', 7: 'Casa Maestra',
+         8: 'Gerdau', 9: 'GERDAU'},
+    )  # fmt: skip
+    june = datetime(2026, 6, 2, 10, 0)
+    await sale(db, june, [L('1', '116', product=7), L('1', '116', product=8)])
+    await sale(db, datetime(2026, 6, 9, 10, 0), [L('2', '116', product=4)])
+    expected = {'casa maestra': 'CASA MAESTRA', 'gerdau': 'GERDAU'}
+
+    for end in ('2026-06-05', '2026-06-30'):  # only "Casa Maestra" sold; then both spellings
+        for dimension in ('brand', 'model'):
+            for _ in range(3):
+                cache.responses.clear()
+                result = await _query(
+                    client, measures=['units'], dimensions=[dimension], start='2026-06-01', end=end
+                )
+                labels = {r['keys'][0]['value']: r['keys'][0]['label'] for r in result['rows']}
+                assert labels == expected
+
+    rows = (
+        await _query(
+            client, measures=['units'], dimensions=['brand'], start='2026-06-01', end='2026-06-30'
+        )
+    )['rows']
+    drill = next(r['drill'] for r in rows if r['keys'][0]['value'] == 'casa maestra')
+    drilled = await _query(
+        client, measures=['units'], filters=drill, start='2026-06-01', end='2026-06-30'
+    )
+    assert drilled['totals']['values']['units'] == '3.0000'  # both spellings
 
 
 async def test_label_rows_overlap_and_the_totals_stay_true(
