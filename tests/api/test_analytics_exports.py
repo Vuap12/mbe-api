@@ -24,10 +24,11 @@ from app.core.clock import local_now
 from app.core.config import settings
 from app.core.deps import CurrentUser, get_current_user
 from app.db.session import get_db
-from app.enums import AccessRight, PaymentTerms, PaymentType, SystemObject
+from app.enums import AccessRight, EntityStatus, PaymentTerms, PaymentType, SystemObject
 from app.main import app
 from app.models.analytics import AnalyticsExport
 from app.models.commission import CommissionParticipation
+from app.models.core import Employee
 from app.models.sales import CustomerPayment
 from app.models.user import AccessPrivilege
 from app.rendering import formatting
@@ -151,10 +152,14 @@ async def test_every_value_matches_the_json(
     assert xlsx.status_code == csv_file.status_code == pdf.status_code == 200
     assert xlsx.headers['content-disposition'].startswith('attachment;')
 
+    rows = list(csv.reader(io.StringIO(csv_file.content.decode('utf-8-sig'))))
+    # A comparison follows each measure with its own columns (#409).
+    at = [rows[0].index(m) for m in definition['measures']]
+
     book = openpyxl.load_workbook(io.BytesIO(xlsx.content))
     sheet = book['Datos']
     assert sheet.freeze_panes == 'A2' and sheet.auto_filter.ref
-    cells = [[c.value for c in row][-width:] for row in sheet.iter_rows(min_row=2)]
+    cells = [[[c.value for c in row][i] for i in at] for row in sheet.iter_rows(min_row=2)]
     assert [
         [None if v is None else Decimal(str(v)).quantize(Decimal(e or '0')) for v, e in zip(r, x)]
         for r, x in zip(cells, expected, strict=True)
@@ -163,9 +168,8 @@ async def test_every_value_matches_the_json(
     assert {'Periodo', 'Comparación', 'Filtros', 'IVA', 'Generado', 'Generado por'} <= set(cover)
 
     assert csv_file.content.startswith('﻿'.encode())
-    rows = list(csv.reader(io.StringIO(csv_file.content.decode('utf-8-sig'))))
-    assert rows[0][-width:] == definition['measures']
-    assert [r[-width:] for r in rows[1:]] == [[e or '' for e in x] for x in expected]
+    assert len(rows[0]) == len(set(rows[0])) >= width
+    assert [[r[i] for i in at] for r in rows[1:]] == [[e or '' for e in x] for x in expected]
     assert rows[-1][0] == 'TOTAL'
 
     assert pdf.content.startswith(b'%PDF')
@@ -278,6 +282,92 @@ async def test_a_query_export_writes_its_comparison_and_filters_by_name(
     for line in ('Periodo anterior', 'Etiqueta: Cementos', 'Matriz'):
         assert line in text
     assert 'previous_period' not in text
+
+
+@pytest.mark.parametrize('top', [10, 1])
+async def test_a_query_export_is_in_spanish_with_its_comparison_and_top(
+    http: AsyncClient,
+    db: AsyncSession,  # noqa: F811
+    month: None,
+    top: int,
+) -> None:
+    """#409's example: gross sales, refunds and net sales by salesperson against the previous
+    period, top N. Spanish headers, "(otros)", each measure's comparison, change and change % for
+    the rows, the remainder and TOTAL as the query answers them, and the sort and top in the
+    cover. Top 1 of the two salespeople leaves a remainder."""
+    db.add(
+        Employee(
+            employee_id=2, first_name='Bea', last_name='Soto', nickname='bea', gender=2,
+            birthday=datetime(1991, 1, 1).date(), sales_person=True, status=EntityStatus.ACTIVE,
+            start_job_date=datetime(2021, 1, 1).date(),
+        )
+    )  # fmt: skip
+    await db.commit()
+    await sale(db, datetime(2026, 5, 6, 10, 0), [L('1', '580')], salesperson=2)
+    await sale(db, datetime(2026, 4, 7, 10, 0), [L('1', '290')], salesperson=2)
+    await db.commit()
+    measures = ['gross_sales', 'refunds', 'net_sales']
+    definition = q(
+        *measures, dimensions=['salesperson'], comparison='previous_period', sort='-net_sales',
+        top=top,
+    )  # fmt: skip
+    answer = (await http.post(f'{BASE}/query', json=definition)).json()
+    lines = [*answer['rows'], *([answer['others']] if answer['others'] else []), answer['totals']]
+    assert (answer['others'] is not None) is (top == 1)
+    parts = ('values', 'comparison', 'change', 'change_pct')
+    expected = [[(row[p] or {}).get(m) for m in measures for p in parts] for row in lines]
+    labels = [
+        *(
+            row['keys'][0]['label'] if row['keys'][0]['value'] else 'Sin agente'
+            for row in answer['rows']
+        ),
+        *(['(otros)'] if answer['others'] else []),
+        'TOTAL',
+    ]
+    names = ['Ventas brutas', 'Devoluciones', 'Ventas netas']
+
+    xlsx = await _export(http, 'xlsx', query=definition)
+    csv_file = await _export(http, 'csv', query=definition)
+    pdf = await _export(http, 'pdf', query=definition)
+
+    assert xlsx.status_code == csv_file.status_code == pdf.status_code == 200, xlsx.text
+    headers = ['Vendedor'] + [
+        f'{name}{part}'
+        for name in names
+        for part in ('', ' · comparación', ' · cambio', ' · cambio %')
+    ]
+    book = openpyxl.load_workbook(io.BytesIO(xlsx.content))
+    data = [[c.value for c in row] for row in book['Datos'].iter_rows()]
+    assert data[0] == headers
+    assert [row[0] for row in data[1:]] == labels
+    assert [
+        [None if v is None else Decimal(str(v)).quantize(Decimal(e)) for v, e in zip(r[1:], x)]
+        for r, x in zip(data[1:], expected, strict=True)
+    ] == [[None if e is None else Decimal(e) for e in x] for x in expected]
+    _, cover = _resumen(xlsx)
+    assert cover['Comparación'] == 'Periodo anterior'
+    assert cover['Ordenar por'] == 'Ventas netas (descendente)'
+    assert cover['Primeros'] == str(top)
+
+    rows = list(csv.reader(io.StringIO(csv_file.content.decode('utf-8-sig'))))
+    assert rows[0] == ['salesperson'] + [
+        f'{m}{suffix}' for m in measures for suffix in ('', '_comparison', '_change', '_change_pct')
+    ]
+    assert [r[0] for r in rows[1:]] == labels
+    assert [r[1:] for r in rows[1:]] == [[e or '' for e in x] for x in expected]
+
+    text = ' '.join(_pdf_text(pdf).split())
+    # The PDF's cover writes its names, then its values.
+    for line in [*headers, 'TOTAL', 'Ordenar por', 'Ventas netas (descendente)', 'Primeros']:
+        assert line in text
+    assert ('(otros)' in text) is (top == 1)
+    totals = answer['totals']
+    for part in ('values', 'comparison', 'change'):
+        assert formatting.money(Decimal(totals[part]['net_sales'])) in text
+    for english in ('Gross sales', 'Refunds', 'Net sales', 'Salesperson', '(others)'):
+        assert english not in text
+        assert english not in str(data)
+        assert english not in csv_file.content.decode('utf-8-sig')
 
 
 async def test_a_commission_participation_filter_is_written_by_name(
@@ -694,3 +784,20 @@ async def test_the_list_holds_only_the_callers_live_exports_newest_first(
     ]
     assert paged.json()['total'] == 2
     assert theirs.json() == {'items': [], 'total': 0}
+
+
+@pytest.mark.parametrize(
+    ('definition', 'labels'),
+    [
+        (q('net_sales', dimensions=['customer_type']), {'Crédito', 'Contado'}),
+        (q('collected', dimensions=['payment_method']), {formatting.method_name(1)}),
+    ],
+)
+async def test_a_query_export_names_coded_rows_in_spanish(
+    http: AsyncClient, month: None, definition: dict, labels: set[str]
+) -> None:
+    """#409: a coded row reads as mbe-ui shows it, as a filter on it does (#403)."""
+    response = await _export(http, 'csv', query=definition)
+
+    rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'))))
+    assert labels <= {row[0] for row in rows[1:-1]}
