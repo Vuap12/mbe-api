@@ -222,3 +222,6 @@ license-photos/
 pod/
 exports/
 .DS_Store
+
+# SpecKit Companion (VS Code extension) per-spec state
+.spec-context.json
