@@ -312,6 +312,15 @@ async def build(
         name: await engine.assemble(db, one, found)
         for (name, _, _), one in zip(planned, prepared, strict=True)
     }
+    # One read of the month-ends written for every tile; a tile reading one never written is
+    # null and warns, the others are unaffected (#414).
+    days = {day for one in prepared for day in engine.receivable_days(one)}
+    unwritten = await balances.unwritten(db, days)
+    missing = {
+        day
+        for (name, _, _), one in zip(planned, prepared, strict=True)
+        for day in engine.without_history(one, answered[name], unwritten)
+    }
 
     kpis: list[AnalyticsKpi] = []
     if sales:
@@ -387,6 +396,7 @@ async def build(
         kpis=kpis,
         series=series,
         alerts=alerts,
+        warnings=[engine.history_missing(missing)] if missing else [],
     )
 
 

@@ -20,6 +20,7 @@ Specs 037 and 038. Measure and dimension keys are the catalog's (`GET /analytics
 | `analytics.export_expired` | 410 | expiry_time: datetime | The export's file was deleted after 24 hours. |
 | `analytics.export_not_ready` | 409 | status: enum:ExportStatus | The export is still running or failed. |
 | `analytics.export_source_invalid` | 422 | — | An export request must name exactly one source, and a dashboard exports only to PDF. |
+| `analytics.history_missing` | 200 | month_ends: list[date] (a `warnings[]` item) | A receivable measure reads a past month-end that was never written (no stored row and no empty-month marker): its values are null, not 0 (#414). On the query, dashboard, receivables detail, customer 360 and `GET /accounts-receivable?as_of=`. |
 | `analytics.pdf_too_large` | 422 | rows: int, max_rows: int | A PDF would hold more than 2,000 table rows; export to XLSX or CSV instead. |
 | `analytics.period_invalid` | 422 | start: date, end: date, max_days: int | The end is before the start, or the period is longer than five years. |
 | `analytics.period_not_month_end` | 422 | measure: str, start: date, end: date | DSO or CEI over a period that doesn't start on a 1st and end on a month-end or today. |

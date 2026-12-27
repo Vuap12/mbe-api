@@ -225,16 +225,18 @@ async def test_credit_limit_and_utilization_are_spec_033s(
 async def test_a_past_end_reads_its_month_end(
     client: AsyncClient, db: AsyncSession, book: dict[str, int]
 ) -> None:
-    """May's end isn't stored here, so it holds nothing: not today's 1400 (#388)."""
+    """May's end isn't stored here: not today's 1400 (#388), and not 0 either but null with
+    `analytics.history_missing` (#414)."""
     body = await _customer(client)
 
     receivable = body['receivable']
     assert (receivable['definition']['start'], receivable['definition']['end']) == (
         '2026-05-31', '2026-05-31',
     )  # fmt: skip
-    assert receivable['totals']['values']['receivable'] == '0.00'
+    assert receivable['totals']['values']['receivable'] is None
+    assert [w['code'] for w in body['warnings']] == ['analytics.history_missing']
     assert Decimal(body['credit_limit']) == Decimal('50000')
-    assert Decimal(body['owed_company']) == 0
+    assert body['owed_company'] is None
 
 
 # ── Privileges and scope ──────────────────────────────────────────────────────

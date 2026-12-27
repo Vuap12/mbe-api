@@ -34,7 +34,7 @@ from app.services import (
     print_contexts,
     totals,
 )
-from app.services.analytics import engine
+from app.services.analytics import balances, engine
 
 router = APIRouter()
 
@@ -101,9 +101,11 @@ async def list_accounts_receivable(
         limit=limit,
         as_of=None if moment == today else moment,
     )
+    unwritten = await balances.unwritten(db, [moment])
     return AccountsSummaryResponse(
-        **result, scope=AccountScope(facility=scope, all_facilities=scope is None), as_of=moment
-    )
+        **result, scope=AccountScope(facility=scope, all_facilities=scope is None), as_of=moment,
+        warnings=[engine.history_missing(unwritten)] if unwritten else [],
+    )  # fmt: skip
 
 
 @router.get('/{customer_id}', response_model=PartyDetail)

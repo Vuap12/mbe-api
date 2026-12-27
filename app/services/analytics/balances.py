@@ -25,14 +25,14 @@ from datetime import date, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import local_now
 from app.core.config import settings
 from app.core.constants import COST_PRICE_LIST_ID
 from app.enums import TransactionType
-from app.models.analytics import ReceivableSnapshot
+from app.models.analytics import ReceivableSnapshot, ReceivableSnapshotMonth
 from app.models.core import Warehouse
 from app.models.customer import Customer
 from app.models.inventory import LotSerialTracking
@@ -1011,6 +1011,20 @@ async def receivables_at(
                 )
             )  # fmt: skip
     return found
+
+
+async def unwritten(db: AsyncSession, days: Iterable[date]) -> set[date]:
+    """Of `days` (each a `read_day`), the month-ends never written: no row and no marker of an
+    empty month (#414). Today is read live. One query for every day."""
+    days = set(days) - {local_now().date()}
+    if not days:
+        return set()
+    rows = select(ReceivableSnapshot.month_end).where(ReceivableSnapshot.month_end.in_(days))
+    marker = ReceivableSnapshotMonth
+    marked = select(marker.month_end).where(marker.month_end.in_(days))
+    written = (await db.execute(union(rows, marked))).scalars()
+    # SQLite hands a `UNION`'s dates back as text.
+    return days - {d if isinstance(d, date) else date.fromisoformat(str(d)) for d in written}
 
 
 def receivable_columns(documents: Sequence[Open], day: date) -> dict[str, Any]:

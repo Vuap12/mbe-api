@@ -93,6 +93,7 @@ AnalyticsQueryResponse:
   comparison_start: date | None       # the comparison period read; null without a comparison (#401)
   comparison_end: date | None
   overlapping: bool                   # true when grouped by label: a product with two labels counts in both rows
+  warnings: [WarningPart, ...]        # #414: analytics.history_missing, a receivable read at a month-end never written (spec 038)
 
 AnalyticsRow:
   keys: [AnalyticsKey, ...]           # one per requested dimension, in order; empty on totals
@@ -146,6 +147,7 @@ AnalyticsDashboardResponse:
   kpis: [AnalyticsKpi, ...]
   series: [AnalyticsSeries, ...]
   alerts: [AnalyticsAlert, ...]
+  warnings: [WarningPart, ...]   # #414: analytics.history_missing for every receivable tile's unwritten month-end (spec 038)
 
 AnalyticsKpi:
   key: str                 # net_sales | margin_pct | orders | average_ticket | collected_today | collected | refunds | cost_coverage
@@ -210,6 +212,7 @@ AnalyticsDetailResponse:
   sums: dict               # amount, quantity, discount, cost and margin (the last two when visible) over every page: they equal the aggregate; orders, lines and refunds add amount_with_cost and cost_coverage when visible (#413)
   start: date              # #400: the period run, the request's or the one a saved view resolved to
   end: date
+  warnings: [WarningPart, ...]  # #414: receivables only, analytics.history_missing when the month-end was never written
 
 AnalyticsDetailItem:
   kind: DetailKind
